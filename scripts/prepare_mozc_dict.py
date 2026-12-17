@@ -64,6 +64,8 @@ def resolve_pos_ids_from_id_def(id_def_path: Path) -> tuple[tuple[int, int], ...
 def validate_dictionary_file(
     dict_path: Path,
     id_def_path: Path | None = None,
+    *,
+    allow_extra_columns: bool = False,
 ) -> int:
     """Validate UTF-8 (no BOM), LF endings, 5-column TSV format, and optional POS IDs.
 
@@ -96,12 +98,12 @@ def validate_dictionary_file(
                 continue
 
             cols = text_line.split("\t")
-            if len(cols) != 5:
+            if len(cols) < 5 or (not allow_extra_columns and len(cols) != 5):
                 raise ValueError(
                     f"Expected 5 tab-separated columns at line {line_no} in {dict_path}, "
                     f"got {len(cols)}"
                 )
-            reading, lid_str, rid_str, cost_str, surface = cols
+            reading, lid_str, rid_str, cost_str, surface = cols[:5]
             if not reading or not surface:
                 raise ValueError(f"Empty reading or surface at line {line_no} in {dict_path}")
             try:
@@ -275,13 +277,16 @@ def prepare_mozc_dictionary(
 
         verified_lines: int | None = None
         if verify:
+            resolved_id_def = id_def_path if id_def_path.is_file() else None
+            validate_dictionary_file(source_path, id_def_path=resolved_id_def)
             verified_lines = validate_dictionary_file(
                 target_path,
-                id_def_path=id_def_path if id_def_path.is_file() else None,
+                id_def_path=resolved_id_def,
+                allow_extra_columns=(mode == "append"),
             )
             print(
                 f"[verify] OK: {target_path} "
-                f"({verified_lines:,} lines, UTF-8 no-BOM, LF, 5-col TSV)"
+                f"({verified_lines:,} lines, UTF-8 no-BOM, LF, TSV)"
             )
 
         return PrepareResult(

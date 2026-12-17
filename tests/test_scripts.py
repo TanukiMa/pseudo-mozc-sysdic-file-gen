@@ -164,6 +164,8 @@ class TestSmokeTestMozc(unittest.TestCase):
             mock_hit = tmp / "mock_converter_hit.py"
             mock_hit.write_text(
                 "import sys\n"
+                "sys.stdin.reconfigure(encoding='utf-8')\n"
+                "sys.stdout.reconfigure(encoding='utf-8')\n"
                 "mapping = {'あいう': '亜衣宇', 'かきく': '牡蠣九', 'さしす': '佐志須'}\n"
                 "for line in sys.stdin:\n"
                 "    key = line.strip().split()[-1]\n"
