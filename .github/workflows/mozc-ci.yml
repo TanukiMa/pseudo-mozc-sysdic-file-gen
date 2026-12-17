@@ -115,6 +115,8 @@ jobs:
           ANDROID_NDK_HOME: ""
         run: |
           bazelisk build //converter:converter_main `
+            --action_env=PATH="$env:PATH" `
+            --host_action_env=PATH="$env:PATH" `
             --disk_cache="$env:RUNNER_TEMP\bazel_disk_cache" `
             --repository_cache="$env:RUNNER_TEMP\bazel_repo_cache"
 
@@ -123,6 +125,8 @@ jobs:
         working-directory: mozc/src
         run: |
           bazelisk build //converter:converter_main --macos_cpus=arm64 \
+            --action_env=PATH="${PATH}" \
+            --host_action_env=PATH="${PATH}" \
             --disk_cache="${RUNNER_TEMP}/bazel_disk_cache" \
             --repository_cache="${RUNNER_TEMP}/bazel_repo_cache"
 
@@ -237,6 +241,8 @@ jobs:
           ANDROID_NDK_HOME: ""
         run: |
           bazelisk build package --config release_build `
+            --action_env=PATH="$env:PATH" `
+            --host_action_env=PATH="$env:PATH" `
             --disk_cache="$env:RUNNER_TEMP\bazel_disk_cache" `
             --repository_cache="$env:RUNNER_TEMP\bazel_repo_cache" `
             --modify_execution_info=CppLink=+no-cache
@@ -246,6 +252,8 @@ jobs:
         working-directory: mozc/src
         run: |
           bazelisk build package --macos_cpus=arm64 --config release_build \
+            --action_env=PATH="${PATH}" \
+            --host_action_env=PATH="${PATH}" \
             --disk_cache="${RUNNER_TEMP}/bazel_disk_cache" \
             --repository_cache="${RUNNER_TEMP}/bazel_repo_cache" \
             --modify_execution_info=CppLink=+no-cache
