@@ -1,0 +1,203 @@
+name: Mozc Dictionary Integration & Build CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mozc_ref:
+        description: "google/mozc git ref (branch, tag, or commit)"
+        required: false
+        default: "master"
+        type: string
+      smoke_lines:
+        description: "Number of dummy dictionary lines for Stage 1 smoke test"
+        required: false
+        default: "1000"
+        type: string
+      package_lines:
+        description: "Number of dummy dictionary lines for Stage 2 package build"
+        required: false
+        default: "1000000"
+        type: string
+
+jobs:
+  python-tests:
+    name: Python Unit Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025, macos-26]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: uv run python -m unittest discover -s tests -v
+
+  stage1-smoke:
+    name: Stage 1 Smoke Test (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    steps:
+      - name: Checkout generator repository
+        uses: actions/checkout@v4
+
+      - name: Checkout google/mozc
+        uses: actions/checkout@v4
+        with:
+          repository: google/mozc
+          ref: ${{ inputs.mozc_ref || 'master' }}
+          path: mozc
+          submodules: recursive
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Bazelisk
+        uses: bazelbuild/setup-bazelisk@v3
+
+      - name: Cache Bazel repository cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-smoke-${{ runner.os }}-${{ hashFiles('mozc/src/WORKSPACE*', 'mozc/src/MODULE.bazel*') }}
+          restore-keys: |
+            bazel-smoke-${{ runner.os }}-
+
+      - name: Generate and integrate dummy dictionary (Stage 1)
+        run: |
+          uv run python scripts/prepare_mozc_dict.py `
+            --mozc-root mozc `
+            --lines "${{ inputs.smoke_lines || '1000' }}" `
+            --seed 42 `
+            --output-dict smoke_dict.txt `
+            --verify
+        shell: pwsh
+
+      - name: Build converter_main (Windows)
+        if: runner.os == 'Windows'
+        working-directory: mozc/src
+        run: bazel build //converter:converter_main --config=oss_windows
+
+      - name: Build converter_main (macOS)
+        if: runner.os == 'macOS'
+        working-directory: mozc/src
+        run: bazel build //converter:converter_main --config=oss_macos
+
+      - name: Run converter_main smoke test
+        run: |
+          uv run python scripts/smoke_test_mozc.py `
+            --mozc-root mozc `
+            --dict-file smoke_dict.txt `
+            --sample-count 10 `
+            --seed 42 `
+            --line-template "startconversion {reading}"
+        shell: pwsh
+
+      - name: Upload Stage 1 smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-smoke-${{ matrix.os }}
+          path: |
+            smoke_dict.txt
+          if-no-files-found: ignore
+
+  stage2-package:
+    name: Stage 2 Package Build (${{ matrix.os }})
+    needs: stage1-smoke
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    steps:
+      - name: Checkout generator repository
+        uses: actions/checkout@v4
+
+      - name: Checkout google/mozc
+        uses: actions/checkout@v4
+        with:
+          repository: google/mozc
+          ref: ${{ inputs.mozc_ref || 'master' }}
+          path: mozc
+          submodules: recursive
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Bazelisk
+        uses: bazelbuild/setup-bazelisk@v3
+
+      - name: Cache Bazel repository cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-pkg-${{ runner.os }}-${{ hashFiles('mozc/src/WORKSPACE*', 'mozc/src/MODULE.bazel*') }}
+          restore-keys: |
+            bazel-pkg-${{ runner.os }}-
+
+      - name: Generate and integrate large-scale dummy dictionary (Stage 2)
+        run: |
+          uv run python scripts/prepare_mozc_dict.py `
+            --mozc-root mozc `
+            --lines "${{ inputs.package_lines || '1000000' }}" `
+            --seed 42 `
+            --verify
+        shell: pwsh
+
+      - name: Build Mozc Windows package targets
+        if: runner.os == 'Windows'
+        working-directory: mozc/src
+        run: |
+          bazel build --config=oss_windows `
+            //converter:converter_main `
+            //server:mozc_server `
+            //renderer:mozc_renderer `
+            //gui/tool:mozc_tool
+          New-Item -ItemType Directory -Force -Path ..\..\dist_pkg | Out-Null
+          Copy-Item bazel-bin\converter\converter_main.exe ..\..\dist_pkg\ -ErrorAction SilentlyContinue
+          Copy-Item bazel-bin\server\mozc_server.exe ..\..\dist_pkg\ -ErrorAction SilentlyContinue
+          Copy-Item bazel-bin\renderer\mozc_renderer.exe ..\..\dist_pkg\ -ErrorAction SilentlyContinue
+          Copy-Item bazel-bin\gui\tool\mozc_tool.exe ..\..\dist_pkg\ -ErrorAction SilentlyContinue
+          Compress-Archive -Path ..\..\dist_pkg\* -DestinationPath ..\..\mozc-windows-package.zip -Force
+        shell: pwsh
+
+      - name: Build Mozc macOS package targets
+        if: runner.os == 'macOS'
+        working-directory: mozc/src
+        run: |
+          bazel build --config=oss_macos \
+            //converter:converter_main \
+            //mac:Mozc
+          mkdir -p ../../dist_pkg
+          cp -R bazel-bin/mac/Mozc.app ../../dist_pkg/ || true
+          cp bazel-bin/converter/converter_main ../../dist_pkg/ || true
+          tar -czf ../../mozc-macos-package.tar.gz -C ../../dist_pkg .
+
+      - name: Upload Stage 2 package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-package-${{ matrix.os }}
+          path: |
+            mozc-windows-package.zip
+            mozc-macos-package.tar.gz
+          if-no-files-found: ignore

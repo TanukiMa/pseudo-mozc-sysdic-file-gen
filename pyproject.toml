@@ -1,0 +1,9 @@
+[project]
+name = "pseudo-mozc-sysdic-file-gen"
+version = "0.1.0"
+description = "Dummy dictionary data generator for Mozc large-scale testing"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false

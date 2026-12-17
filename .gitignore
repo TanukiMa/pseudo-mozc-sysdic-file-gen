@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Generated dummy dictionaries and Mozc build artifacts
+system_dict.txt
+user_dict.txt
+smoke_dict.txt
+*.mozcdic
+*.orig
+mozc/
+bazel-*/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
