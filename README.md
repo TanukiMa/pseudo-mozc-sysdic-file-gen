@@ -119,14 +119,73 @@ for name, cols_expected in [('system_dict.txt', 5), ('user_dict.txt', 4)]:
 "
 ```
 
+## Mozc 辞書統合とスモークテスト
+
+実際の Mozc ソースツリーへダミーシステム辞書を統合し、ビルドした `converter_main` で変換動作を検証するためのスクリプトを用意しています。
+
+### 1. Mozc 辞書統合（`scripts/prepare_mozc_dict.py`）
+
+Mozc リポジトリの `src/data/dictionary_oss/id.def` から品詞 ID を自動取得してダミーシステム辞書を生成し、`dictionary09.txt`（または指定ファイル）へ統合します。
+
+- **統合モード（`--mode`）**: `append`（既存末尾に追記・デフォルト）／`replace`（置換）／`new`（新規作成＋必要に応じ `BUILD.bazel` 更新）
+- **冪等性**: `append` / `replace` 実行時に初回のみ `<target>.orig` をバックアップし、再実行時は元ファイルから再構築します（`--no-backup` で無効化可）。
+- **検証（`--verify`）**: UTF-8（BOM なし）・LF 改行・TSV 列数・`id.def` の品詞 ID 整合性を検証します。
+
+```powershell
+uv run python scripts/prepare_mozc_dict.py `
+  --mozc-root mozc `
+  --lines 500 `
+  --seed 42 `
+  --output-dict smoke_dict.txt `
+  --verify
+```
+
+### 2. `converter_main` スモークテスト（`scripts/smoke_test_mozc.py`）
+
+スモークテストでは、ダミー辞書を組み込んでビルドした Mozc の `converter_main` バイナリが異常終了せず変換候補を出力できるかを検証します。
+
+1. **バイナリ探索**: `--converter-main` または `mozc/src/bazel-bin/converter/converter_main(.exe)` / `PATH` から実行ファイルを検出します。
+2. **リザーバーサンプリング**: `--dict-file` からメモリ消費を抑えつつ決定的に `--sample-count` 件（デフォルト 10 件、`--seed` 指定可）の `(読み, 表記)` ペアを抽出します。
+3. **変換実行**: `--line-template`（デフォルト `"{reading}"`、Mozc `converter_main` では `"startconversion {reading}"` 等）でコマンド文字列を組み立てて標準入力（UTF-8）から流し込み、`--timeout`（デフォルト 30 秒）以内で実行します。
+4. **合否判定**:
+   - 終了コードが `0` であること
+   - 標準出力が空でないこと
+   - `--require-hit` 指定時は、抽出した期待表記（`surface`）が標準出力に 1 件以上含まれること
+
+```powershell
+uv run python scripts/smoke_test_mozc.py `
+  --mozc-root mozc `
+  --dict-file smoke_dict.txt `
+  --sample-count 10 `
+  --seed 42 `
+  --line-template "startconversion {reading}"
+```
+
+### 3. GitHub Actions CI（`.github/workflows/mozc-ci.yml`）
+
+`windows-2025` と `macos-26` で 2 段階の検証ワークフローを実行できます（`python-tests` は `push` / `pull_request` でも自動実行）。
+
+- **Stage 1（`stage1-smoke`）**: 少数行（デフォルト `1000` 行）を統合し、`//converter:converter_main` をビルドして `smoke_test_mozc.py` を実行
+- **Stage 2（`stage2-package`）**: Stage 1 成功後、大規模辞書（デフォルト `1000000` 行）を統合して Mozc パッケージ（`Mozc64.msi` / `Mozc.pkg`）をビルド
+
+```powershell
+gh workflow run mozc-ci.yml -f smoke_lines=500 -f package_lines=1000000
+```
+
 ## ディレクトリ構成
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── mozc-ci.yml
 ├── AGENTS.md
 ├── README.md
 ├── main.py
 ├── pyproject.toml
+├── scripts/
+│   ├── prepare_mozc_dict.py
+│   └── smoke_test_mozc.py
 ├── src/
 │   └── mozc_dic_gen/
 │       ├── __init__.py
@@ -134,7 +193,8 @@ for name, cols_expected in [('system_dict.txt', 5), ('user_dict.txt', 4)]:
 │       ├── constants.py
 │       └── generator.py
 └── tests/
-    └── test_generator.py
+    ├── test_generator.py
+    └── test_scripts.py
 ```
 
 ## テストの実行

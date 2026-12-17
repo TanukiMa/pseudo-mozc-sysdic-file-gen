@@ -93,3 +93,30 @@ Whether multiple candidate lines are emitted per reading or one entry correspond
 * For system dictionary POS IDs (`id.def` left/right IDs), default cost values (`3000`–`7000` random distribution), and user dictionary POS labels, set sensible Mozc-aligned defaults and document their rationale and where to adjust them in comments.
 * Optimize for 1,000,000-line generation by avoiding unnecessary list retention in memory and inefficient string concatenation.
 * Explicitly open output files with `encoding="utf-8"` (no BOM) and `newline="\n"`.
+
+## 9. Mozc Integration, Smoke Testing, and CI Specifications
+
+### 9.1 Mozc Dictionary Integration (`scripts/prepare_mozc_dict.py`)
+
+* Integrates generated dummy system dictionary entries into a Mozc source tree (`<mozc-root>/src/data/dictionary_oss/`).
+* Resolves noun POS IDs from `id.def` (`名詞,一般` with fallback to `名詞` and defaults) when generating entries automatically.
+* Supports `append` (default, into `dictionary09.txt`), `replace`, and `new` (with `BUILD.bazel` registration when explicit file lists are used) modes, plus `.orig` backup/restore for idempotent re-runs.
+* Supports `--verify` to validate UTF-8 (no BOM), LF line endings, TSV columns (`allow_extra_columns=True` for existing Mozc dictionaries in `append` mode; strict 5-column check for generated dummy dictionaries), and POS ID membership in `id.def`.
+
+### 9.2 `converter_main` Smoke Test (`scripts/smoke_test_mozc.py`)
+
+The smoke test verifies that Mozc built with the integrated dummy dictionary can initialize its conversion engine and process conversion queries without crashing or returning empty output:
+
+1. **Binary Discovery (`find_converter_main`)**: Locates `converter_main` / `converter_main.exe` from `--converter-main`, `<mozc-root>/src/bazel-bin/converter/`, `bazel-bin/converter/`, or `PATH`.
+2. **Deterministic Reservoir Sampling (`sample_entries`)**: Streams `--dict-file` with `O(1)` memory and reservoir-samples `--sample-count` entries (default `10`, reproducible via `--seed`) as `(reading, surface)` pairs.
+3. **Conversion Execution (`run_smoke_test`)**: Formats each sampled entry with `--line-template` (default `"{reading}"`; e.g., `"startconversion {reading}"` for `converter_main`), sends the UTF-8 payload to `converter_main` via stdin with `--timeout` (default `30`s), and captures stdout/stderr.
+4. **Pass/Fail Criteria**:
+   * Process exits with return code `0`.
+   * Standard output is non-empty.
+   * When `--require-hit` is enabled, at least one sampled `surface` form appears in `converter_main` stdout.
+
+### 9.3 GitHub Actions CI (`.github/workflows/mozc-ci.yml`)
+
+* **`python-tests`**: Runs `uv run python -m unittest discover -s tests -v` on `ubuntu-latest`, `windows-2025`, and `macos-26` on `push`, `pull_request`, and `workflow_dispatch`.
+* **`stage1-smoke`** (`workflow_dispatch`, matrix `windows-2025` / `macos-26`): Runs `update_deps.py`, integrates a small dummy dictionary (`smoke_lines`, default `1000`), builds `//converter:converter_main` with `bazelisk`, and executes `scripts/smoke_test_mozc.py`.
+* **`stage2-package`** (`needs: stage1-smoke`, matrix `windows-2025` / `macos-26`): Integrates a large-scale dummy dictionary (`package_lines`, default `1000000`), builds Qt and `package --config release_build` (`Mozc64.msi` / `Mozc.pkg`), and uploads build artifacts.
