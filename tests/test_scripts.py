@@ -228,6 +228,71 @@ class TestSmokeTestMozc(unittest.TestCase):
             self.assertFalse(res_err.passed)
             self.assertEqual(res_err.returncode, 2)
 
+    def test_smoke_test_auto_resolves_bazel_bin_cwd_and_explicit_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dict_path = tmp / "dict.txt"
+            self._write_sample_dict(dict_path)
+
+            bazel_bin = tmp / "mozc" / "src" / "bazel-bin"
+            converter_dir = bazel_bin / "converter"
+            data_dir = bazel_bin / "data_manager" / "oss"
+            converter_dir.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            (data_dir / "mozc.data").write_bytes(b"\xefMOZC\r\n")
+
+            mock_bin = converter_dir / "mock_converter.py"
+            mock_bin.write_text(
+                "from pathlib import Path\n"
+                "import sys\n"
+                "data = Path('data_manager/oss/mozc.data')\n"
+                "if not data.is_file():\n"
+                "    sys.stderr.write('mozc.data missing\\n')\n"
+                "    sys.exit(1)\n"
+                "print(f'CWD={Path.cwd().resolve()}')\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            res_auto = smoke_test_mozc.run_smoke_test(
+                dict_file=dict_path,
+                converter_main=mock_bin,
+                sample_count=1,
+                command_prefix=[sys.executable],
+            )
+            self.assertTrue(res_auto.passed, msg=res_auto.stderr)
+            self.assertIn(f"CWD={bazel_bin.resolve()}", res_auto.stdout)
+
+            custom_cwd = tmp / "custom_cwd"
+            (custom_cwd / "data_manager" / "oss").mkdir(parents=True)
+            (custom_cwd / "data_manager" / "oss" / "mozc.data").write_bytes(b"\xefMOZC\r\n")
+            res_explicit = smoke_test_mozc.run_smoke_test(
+                dict_file=dict_path,
+                converter_main=mock_bin,
+                cwd=custom_cwd,
+                sample_count=1,
+                command_prefix=[sys.executable],
+            )
+            self.assertTrue(res_explicit.passed, msg=res_explicit.stderr)
+            self.assertIn(f"CWD={custom_cwd.resolve()}", res_explicit.stdout)
+
+    def test_resolve_working_directory_helper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            binary = tmp / "converter_main"
+            binary.write_text("", encoding="utf-8")
+            self.assertIsNone(smoke_test_mozc.resolve_working_directory(binary))
+
+            with self.assertRaises(FileNotFoundError):
+                smoke_test_mozc.resolve_working_directory(binary, explicit_cwd=tmp / "missing")
+
+            mozc_root = tmp / "mozc"
+            data_dir = mozc_root / "src" / "bazel-bin" / "data_manager" / "oss"
+            data_dir.mkdir(parents=True)
+            (data_dir / "mozc.data").write_bytes(b"data")
+            resolved = smoke_test_mozc.resolve_working_directory(binary, mozc_root=mozc_root)
+            self.assertEqual(resolved, mozc_root / "src" / "bazel-bin")
+
 
 if __name__ == "__main__":
     unittest.main()

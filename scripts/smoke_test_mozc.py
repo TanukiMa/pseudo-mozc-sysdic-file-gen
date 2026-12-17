@@ -66,6 +66,36 @@ def find_converter_main(
     )
 
 
+def resolve_working_directory(
+    binary: Path,
+    mozc_root: Path | None = None,
+    explicit_cwd: Path | None = None,
+) -> Path | None:
+    """Resolve a working directory where Mozc's ``data_manager/oss/mozc.data`` is accessible."""
+    if explicit_cwd is not None:
+        if explicit_cwd.is_dir():
+            return explicit_cwd
+        raise FileNotFoundError(f"Working directory not found: {explicit_cwd}")
+
+    resolved_binary = binary.resolve()
+    candidates: list[Path] = [
+        resolved_binary.parent.parent,
+        resolved_binary.parent,
+    ]
+    if mozc_root is not None:
+        candidates.extend(
+            [
+                mozc_root / "src" / "bazel-bin",
+                mozc_root / "bazel-bin",
+            ]
+        )
+
+    for candidate in candidates:
+        if (candidate / "data_manager" / "oss" / "mozc.data").is_file():
+            return candidate
+    return None
+
+
 def sample_entries(
     dict_path: Path,
     count: int = 10,
@@ -103,11 +133,28 @@ def sample_entries(
     return reservoir
 
 
+def _resolve_default_extra_args(
+    mozc_root: Path | None,
+    extra_args: list[str] | None,
+) -> list[str]:
+    args = list(extra_args or [])
+    if mozc_root is None:
+        return args
+
+    has_id_def = any(arg == "--id_def" or arg.startswith("--id_def=") for arg in args)
+    if not has_id_def:
+        id_def_path = mozc_root / "src" / "data" / "dictionary_oss" / "id.def"
+        if id_def_path.is_file():
+            args.append(f"--id_def={id_def_path.resolve()}")
+    return args
+
+
 def run_smoke_test(
     dict_file: Path,
     *,
     converter_main: Path | None = None,
     mozc_root: Path | None = None,
+    cwd: Path | None = None,
     sample_count: int = 10,
     seed: int | None = 42,
     timeout: int = 30,
@@ -118,12 +165,14 @@ def run_smoke_test(
 ) -> SmokeTestResult:
     """Execute ``converter_main`` with sampled readings and validate the output."""
     binary = find_converter_main(converter_main, mozc_root=mozc_root)
+    resolved_cwd = resolve_working_directory(binary, mozc_root=mozc_root, explicit_cwd=cwd)
     entries = sample_entries(dict_file, count=sample_count, seed=seed)
 
     stdin_lines = [line_template.format(reading=reading, surface=surface) for reading, surface in entries]
     stdin_payload = "\n".join(stdin_lines) + "\n"
 
-    cmd = [*(command_prefix or []), str(binary), *(extra_args or [])]
+    resolved_args = _resolve_default_extra_args(mozc_root, extra_args)
+    cmd = [*(command_prefix or []), str(binary.resolve()), *resolved_args]
     proc = subprocess.run(
         cmd,
         input=stdin_payload,
@@ -132,6 +181,7 @@ def run_smoke_test(
         errors="replace",
         capture_output=True,
         timeout=timeout,
+        cwd=resolved_cwd,
         check=False,
     )
 
@@ -165,6 +215,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Optional Mozc repository root to help locate bazel-bin/converter/converter_main.",
+    )
+    parser.add_argument(
+        "--cwd",
+        type=Path,
+        default=None,
+        help="Working directory for running converter_main (auto-detected from bazel-bin if omitted).",
     )
     parser.add_argument(
         "--dict-file",
@@ -218,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             dict_file=args.dict_file,
             converter_main=args.converter_main,
             mozc_root=args.mozc_root,
+            cwd=args.cwd,
             sample_count=args.sample_count,
             seed=args.seed,
             timeout=args.timeout,
