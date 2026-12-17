@@ -18,9 +18,9 @@ on:
         default: "1000"
         type: string
       package_lines:
-        description: "Number of dummy dictionary lines for Stage 2 package build"
+        description: "Comma-separated dummy dictionary line counts for Stage 2 package build"
         required: false
-        default: "1000000"
+        default: "1000000, 10000000, 100000000"
         type: string
 
 jobs:
@@ -150,15 +150,16 @@ jobs:
           if-no-files-found: ignore
 
   stage2-package:
-    name: Stage 2 Package Build (${{ matrix.os }})
+    name: Stage 2 Package Build (${{ matrix.os }}, ${{ matrix.package_lines }} lines)
     needs: stage1-smoke
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-26]
+        package_lines: ${{ fromJSON(format('[{0}]', inputs.package_lines || '1000000, 10000000, 100000000')) }}
     steps:
       - name: Checkout generator repository
         uses: actions/checkout@v4
@@ -229,40 +230,51 @@ jobs:
         run: |
           uv run python scripts/prepare_mozc_dict.py `
             --mozc-root mozc `
-            --lines "${{ inputs.package_lines || '1000000' }}" `
+            --lines "${{ matrix.package_lines }}" `
+            --no-unique-readings `
             --seed 42 `
             --verify
 
-      - name: Build Mozc Windows package
+      - name: Build Mozc Windows package and converter_main
         if: runner.os == 'Windows'
         shell: pwsh
         working-directory: mozc/src
         env:
           ANDROID_NDK_HOME: ""
         run: |
-          bazelisk build package --config release_build `
+          bazelisk build //converter:converter_main package --config release_build `
             --action_env=PATH="$env:PATH" `
             --host_action_env=PATH="$env:PATH" `
             --disk_cache="$env:RUNNER_TEMP\bazel_disk_cache" `
             --repository_cache="$env:RUNNER_TEMP\bazel_repo_cache" `
             --modify_execution_info=CppLink=+no-cache
 
-      - name: Build Mozc macOS package
+      - name: Build Mozc macOS package and converter_main
         if: runner.os == 'macOS'
         working-directory: mozc/src
         run: |
-          bazelisk build package --macos_cpus=arm64 --config release_build \
+          bazelisk build //converter:converter_main package --macos_cpus=arm64 --config release_build \
             --action_env=PATH="${PATH}" \
             --host_action_env=PATH="${PATH}" \
             --disk_cache="${RUNNER_TEMP}/bazel_disk_cache" \
             --repository_cache="${RUNNER_TEMP}/bazel_repo_cache" \
             --modify_execution_info=CppLink=+no-cache
 
+      - name: Run converter_main smoke test (Stage 2)
+        shell: pwsh
+        run: |
+          uv run python scripts/smoke_test_mozc.py `
+            --mozc-root mozc `
+            --dict-file mozc/src/data/dictionary_oss/dictionary09.txt `
+            --sample-count 10 `
+            --seed 42 `
+            --line-template "startconversion {reading}"
+
       - name: Upload Stage 2 Windows package
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: Mozc64_x64-${{ matrix.os }}
+          name: Mozc64_x64-${{ matrix.os }}-${{ matrix.package_lines }}
           path: mozc/src/bazel-bin/win32/installer/Mozc64.msi
           if-no-files-found: warn
 
@@ -270,6 +282,6 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: Mozc_arm64-${{ matrix.os }}
+          name: Mozc_arm64-${{ matrix.os }}-${{ matrix.package_lines }}
           path: mozc/src/bazel-bin/mac/Mozc.pkg
           if-no-files-found: warn
